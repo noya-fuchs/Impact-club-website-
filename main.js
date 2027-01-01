@@ -59,11 +59,51 @@ $('#logos').innerHTML = D.logos.map(l => `<img class="lg" src="${esc(l.img)}" al
   const seeHero = new IntersectionObserver(([x]) => { cancelAnimationFrame(on); on = 0; if (x.isIntersecting) { last = performance.now(); on = requestAnimationFrame(step); } }); seeHero.observe(hero);
 }
 
-/* Running strips: the list is doubled so the loop is seamless */
+/* Running strips: the list is doubled so the loop is seamless. They run on their own, and a drag, a swipe or a sideways wheel moves them either way */
 const strip = (id, items, tpl, sec) => {
   const el = $(id); let list = items; while (list.length < 8) list = list.concat(items);
   el.innerHTML = list.map(x => tpl(x)).join('') + list.map(x => tpl(x, 1)).join('');
-  el.style.setProperty('--t', list.length * sec + 's');
+  const box = el.parentNode; let x = 0, v = 0, half = 0, seen = 0, last = 0, hover = 0, held = null, moved = 0, hist = [];
+  const put = () => { if (half) { x = ((x % half) - half) % half; el.style.transform = `translate3d(${x}px,0,0)`; } };
+  const step = t => {
+    if (!seen) { last = 0; return; }
+    const dt = Math.min(50, last ? t - last : 16) / 1000; last = t;
+    if (!held) {
+      const rest = calm || hover || el.closest('.off') || el.querySelector(':focus-visible');
+      const base = rest ? 0 : -half / (list.length * sec);
+      v = base + (v - base) * Math.exp(-dt * 3.2); if (Math.abs(v) < 1) v = 0;
+      if (v) { x += v * dt; put(); }
+    }
+    requestAnimationFrame(step);
+  };
+  new ResizeObserver(() => { half = el.offsetWidth / 2; put(); }).observe(el);
+  new IntersectionObserver(([e]) => { const on = e.isIntersecting; if (on && !seen) requestAnimationFrame(step); seen = on; }).observe(box);
+  box.addEventListener('pointerenter', e => { if (e.pointerType === 'mouse') hover = 1; });
+  box.addEventListener('pointerleave', () => { hover = 0; });
+  box.addEventListener('dragstart', e => e.preventDefault());
+  box.addEventListener('pointerdown', e => { if (held || e.button) return; held = { id: e.pointerId, px: e.clientX, x }; v = moved = 0; hist = [[e.timeStamp, e.clientX]]; });
+  box.addEventListener('pointermove', e => {
+    if (e.pointerId !== held?.id) return;
+    const d = e.clientX - held.px;
+    if (!moved) { if (Math.abs(d) < 7) return; moved = 1; held.px = e.clientX; box.setPointerCapture(e.pointerId); box.classList.add('drag'); return; }
+    x = held.x + d; put(); hist.push([e.timeStamp, e.clientX]); hist = hist.filter(h => e.timeStamp - h[0] < 90);
+  });
+  const drop = e => {
+    if (e.pointerId !== held?.id) return;
+    const a = hist[0], b = hist[hist.length - 1];
+    if (moved && b[0] > a[0] && e.timeStamp - b[0] < 60) v = Math.max(-3200, Math.min(3200, (b[1] - a[1]) / (b[0] - a[0]) * 1000));
+    held = null; box.classList.remove('drag');
+  };
+  addEventListener('pointerup', drop); addEventListener('pointercancel', drop);
+  /* The end of a drag is not a click on a card */
+  box.addEventListener('click', e => { if (moved) { e.stopPropagation(); moved = 0; } }, true);
+  box.addEventListener('wheel', e => { if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return; e.preventDefault(); v = 0; x -= e.deltaX; put(); }, { passive: false });
+  /* Keyboard: bring the focused card into view */
+  box.addEventListener('focusin', e => {
+    box.scrollLeft = 0; if (!e.target.matches(':focus-visible')) return;
+    const c = e.target.getBoundingClientRect(), b = box.getBoundingClientRect();
+    if (c.left < b.left + 16 || c.right > b.right - 16) { v = 0; x += b.left + (b.width - c.width) / 2 - c.left; put(); }
+  });
 };
 const dup = d => d ? ' aria-hidden="true"' : '';
 const ahead = d => { if (!d) return false; const [y, m, n] = d.split('-').map(Number); return new Date() < new Date(y, m - 1, n + 1); };
